@@ -13,6 +13,10 @@ export type KnownTestFixtureIds = {
   decisionIds?: string[]
   taskIds?: string[]
   knowledgeIds?: string[]
+  outcomeIds?: string[]
+  interactionIds?: string[]
+  contactPointIds?: string[]
+  contactIds?: string[]
   companyIds?: string[]
   membershipIds?: string[]
   businessIds?: string[]
@@ -137,6 +141,10 @@ export async function cleanupKnownTestFixtures(
   const decisionIds = fixtureIds.decisionIds ?? []
   const taskIds = fixtureIds.taskIds ?? []
   const knowledgeIds = fixtureIds.knowledgeIds ?? []
+  const outcomeIds = fixtureIds.outcomeIds ?? []
+  const interactionIds = fixtureIds.interactionIds ?? []
+  const contactPointIds = fixtureIds.contactPointIds ?? []
+  const contactIds = fixtureIds.contactIds ?? []
   const companyIds = fixtureIds.companyIds ?? []
   const membershipIds = fixtureIds.membershipIds ?? []
   const businessIds = fixtureIds.businessIds ?? []
@@ -190,8 +198,36 @@ export async function cleanupKnownTestFixtures(
   }
 
   if (knowledgeIds.length > 0) {
+    await prisma.knowledge.updateMany({
+      where: { id: { in: knowledgeIds } },
+      data: { previousKnowledgeId: null },
+    })
     await prisma.knowledge.deleteMany({
       where: { id: { in: knowledgeIds } },
+    })
+  }
+
+  if (outcomeIds.length > 0) {
+    await prisma.outcome.deleteMany({
+      where: { id: { in: outcomeIds } },
+    })
+  }
+
+  if (interactionIds.length > 0) {
+    await prisma.interaction.deleteMany({
+      where: { id: { in: interactionIds } },
+    })
+  }
+
+  if (contactPointIds.length > 0) {
+    await prisma.contactPoint.deleteMany({
+      where: { id: { in: contactPointIds } },
+    })
+  }
+
+  if (contactIds.length > 0) {
+    await prisma.contact.deleteMany({
+      where: { id: { in: contactIds } },
     })
   }
 

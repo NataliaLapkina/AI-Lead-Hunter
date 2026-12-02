@@ -1,5 +1,6 @@
 import 'dotenv/config'
 import Fastify from 'fastify'
+import { registerGetCompanyWorkspaceRoute } from './api/companies/getCompanyWorkspaceRoute.js'
 import { registerListCompaniesRoute } from './api/companies/listCompaniesRoute.js'
 import { registerStartCompanyWorkRoute } from './api/companies/startCompanyWorkRoute.js'
 import { registerUpdateCompanyAssessmentRoute } from './api/companies/updateCompanyAssessmentRoute.js'
@@ -65,6 +66,7 @@ async function buildServer() {
   })
 
   await registerListCompaniesRoute(app, API_PREFIX)
+  await registerGetCompanyWorkspaceRoute(app, API_PREFIX)
   await registerUpdateCompanyAssessmentRoute(app, API_PREFIX)
   await registerStartCompanyWorkRoute(app, API_PREFIX)
   await registerListSearchResultsRoute(app, API_PREFIX)
