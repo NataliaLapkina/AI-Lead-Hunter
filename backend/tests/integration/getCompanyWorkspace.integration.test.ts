@@ -34,6 +34,106 @@ import {
 
 const API_PREFIX = '/api/v1'
 
+// PostgreSQL orders enum columns by declaration order, not as text.
+// Verified against prisma/schema.prisma and the init migration:
+// CREATE TYPE "ContactPointType" AS ENUM
+//   ('EMAIL', 'PHONE', 'TELEGRAM', 'VK', 'WHATSAPP', 'OTHER');
+// so `type ASC` yields EMAIL < PHONE < TELEGRAM < VK < WHATSAPP < OTHER,
+// which differs from text ordering, where OTHER would sort second.
+const CONTACT_POINT_TYPE_DECLARATION_ORDER = [
+  ContactPointType.EMAIL,
+  ContactPointType.PHONE,
+  ContactPointType.TELEGRAM,
+  ContactPointType.VK,
+  ContactPointType.WHATSAPP,
+  ContactPointType.OTHER,
+] as const
+
+// Ordering-sensitive fixtures need deterministic relative ids, but a globally
+// fixed primary key would collide on a re-run if cleanup ever failed. A shared
+// random prefix with ordered suffixes keeps relative lexicographic order while
+// staying unique per run.
+const FIXTURE_ID_PREFIX = `test-company-workspace-${randomUUID()}`
+
+function scopedId(suffix: string): string {
+  return `${FIXTURE_ID_PREFIX}-${suffix}`
+}
+
+// Approved DTO field allowlists, taken from
+// src/domain/companies/companyWorkspaceResponse.ts and sorted for comparison
+// against Object.keys().
+const COMPANY_DTO_KEYS = [
+  'assessment',
+  'city',
+  'country',
+  'id',
+  'interactionStage',
+  'name',
+  'niche',
+  'region',
+  'size',
+  'updatedAt',
+  'website',
+  'workState',
+]
+
+const CONTACT_POINT_DTO_KEYS = [
+  'id',
+  'isPrimary',
+  'sourceLabel',
+  'sourceType',
+  'sourceUrl',
+  'type',
+  'value',
+  'verificationStatus',
+]
+
+const CONTACT_DTO_KEYS = ['contactPoints', 'id', 'name', 'position']
+
+const KNOWLEDGE_ITEM_DTO_KEYS = [
+  'content',
+  'id',
+  'lastCheckedAt',
+  'obtainedAt',
+  'sourceLabel',
+  'sourceType',
+  'sourceUrl',
+  'type',
+  'verificationStatus',
+]
+
+// Columns that exist on the Prisma models but are not part of the approved
+// read model and must never reach the response.
+const FORBIDDEN_RESPONSE_KEYS = [
+  'businessId',
+  'companyId',
+  'contactId',
+  'createdAt',
+  'interactionId',
+  'normalizedValue',
+  'note',
+  'origin',
+  'originUrl',
+  'outcomeId',
+  'previousKnowledgeId',
+]
+
+function sortedKeys(value: unknown): string[] {
+  return Object.keys(value as Record<string, unknown>).sort()
+}
+
+function expectContractKeys(
+  value: unknown,
+  allowedKeys: string[],
+  extraForbiddenKeys: string[] = [],
+): void {
+  const keys = sortedKeys(value)
+  expect(keys).toEqual(allowedKeys)
+  for (const forbidden of [...FORBIDDEN_RESPONSE_KEYS, ...extraForbiddenKeys]) {
+    expect(keys).not.toContain(forbidden)
+  }
+}
+
 type LimitMeta = {
   total: number
   returned: number
@@ -433,6 +533,9 @@ describe('GET /api/v1/businesses/:businessId/companies/:companyId/workspace', ()
       content: 'Штат около 40.',
       type: KnowledgeType.OBSERVATION,
       verificationStatus: KnowledgeVerificationStatus.OUTDATED,
+      // obtainedAt set, lastCheckedAt left null: the two timestamps must be
+      // serialized independently of each other.
+      obtainedAt: new Date('2026-11-03T09:15:30.123Z'),
       createdAt: new Date('2026-11-03T10:00:00.000Z'),
     })
 
@@ -456,21 +559,112 @@ describe('GET /api/v1/businesses/:businessId/companies/:companyId/workspace', ()
     expect(body.data.company.updatedAt).toMatch(
       /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/,
     )
-    expect(body.data.company).not.toHaveProperty('businessId')
-    expect(body.data.company).not.toHaveProperty('origin')
+
+    // Exact response shape: every DTO exposes the approved field allowlist and
+    // nothing else, so an added internal column fails here instead of leaking.
+    expect(sortedKeys(body.data)).toEqual([
+      'company',
+      'companyContactPoints',
+      'contacts',
+      'knowledge',
+      'limits',
+    ])
+    expect(sortedKeys(body.data.knowledge)).toEqual([
+      'aiInferences',
+      'confirmed',
+      'needsVerification',
+      'observations',
+      'userInfo',
+    ])
+    expect(sortedKeys(body.data.limits)).toEqual([
+      'companyContactPoints',
+      'contacts',
+      'knowledge',
+      'personContactPoints',
+    ])
+    expect(sortedKeys(body.data.limits.companyContactPoints)).toEqual([
+      'returned',
+      'total',
+      'truncated',
+    ])
+    expectContractKeys(body.data.company, COMPANY_DTO_KEYS)
+
     expect(body.data.companyContactPoints).toHaveLength(1)
-    expect(body.data.companyContactPoints[0]).not.toHaveProperty(
-      'normalizedValue',
-    )
-    expect(body.data.companyContactPoints[0]).not.toHaveProperty('businessId')
+    const companyPoint = body.data.companyContactPoints[0]
+    expectContractKeys(companyPoint, CONTACT_POINT_DTO_KEYS, ['updatedAt'])
+    expect(companyPoint).toEqual({
+      id: expect.any(String),
+      type: 'EMAIL',
+      value: 'info@example.test',
+      verificationStatus: 'VERIFIED',
+      isPrimary: true,
+      sourceType: 'WEBSITE',
+      sourceLabel: 'Сайт',
+      sourceUrl: 'https://example.test/contacts',
+    })
+
     expect(body.data.contacts).toHaveLength(1)
-    expect(body.data.contacts[0]).not.toHaveProperty('note')
-    expect(body.data.contacts[0]?.contactPoints).toHaveLength(1)
+    const contact = body.data.contacts[0]
+    expectContractKeys(contact, CONTACT_DTO_KEYS, ['updatedAt'])
+    expect(contact?.id).toBe(contactId)
+    expect(contact?.name).toBe('Иван Петров')
+    expect(contact?.position).toBe('Директор')
+    expect(contact?.contactPoints).toHaveLength(1)
+    const personPoint = contact?.contactPoints[0]
+    expectContractKeys(personPoint, CONTACT_POINT_DTO_KEYS, ['updatedAt'])
+    expect(personPoint).toEqual({
+      id: expect.any(String),
+      type: 'PHONE',
+      value: '+79990001122',
+      verificationStatus: 'UNVERIFIED',
+      isPrimary: true,
+      sourceType: 'USER',
+      sourceLabel: null,
+      sourceUrl: null,
+    })
+
     expect(body.data.knowledge.confirmed).toHaveLength(1)
     expect(body.data.knowledge.userInfo).toHaveLength(1)
     expect(body.data.knowledge.needsVerification).toHaveLength(1)
     expect(body.data.knowledge.observations).toEqual([])
     expect(body.data.knowledge.aiInferences).toEqual([])
+    for (const item of [
+      ...body.data.knowledge.confirmed,
+      ...body.data.knowledge.userInfo,
+      ...body.data.knowledge.needsVerification,
+    ]) {
+      expectContractKeys(item, KNOWLEDGE_ITEM_DTO_KEYS, ['updatedAt'])
+    }
+
+    // Knowledge timestamps come from raw SQL over TIMESTAMP(3) columns, so the
+    // exact instant is asserted, not just the ISO-8601 shape. A timezone shift
+    // introduced by driver-level date parsing would fail here.
+    // Local QA must also run this suite under a non-UTC TZ: a process-local
+    // parse of TIMESTAMP(3) would shift these values while keeping the format.
+    expect(body.data.knowledge.confirmed[0]).toEqual({
+      id: expect.any(String),
+      content: 'Работает с 2008 года.',
+      type: 'FACT',
+      verificationStatus: 'VERIFIED',
+      sourceType: 'WEBSITE',
+      sourceLabel: 'О компании',
+      sourceUrl: 'https://example.test/about',
+      obtainedAt: '2026-11-01T10:00:00.000Z',
+      lastCheckedAt: '2026-11-20T12:00:00.000Z',
+    })
+    // Both timestamps null.
+    expect(body.data.knowledge.userInfo[0]?.obtainedAt).toBeNull()
+    expect(body.data.knowledge.userInfo[0]?.lastCheckedAt).toBeNull()
+    // obtainedAt present with millisecond precision, lastCheckedAt null.
+    expect(body.data.knowledge.needsVerification[0]?.obtainedAt).toBe(
+      '2026-11-03T09:15:30.123Z',
+    )
+    expect(body.data.knowledge.needsVerification[0]?.lastCheckedAt).toBeNull()
+    expect(body.data.knowledge.needsVerification[0]?.type).toBe('OBSERVATION')
+    expect(body.data.knowledge.needsVerification[0]?.verificationStatus).toBe(
+      'OUTDATED',
+    )
+
     expect(body.data.limits.companyContactPoints).toEqual({
       total: 1,
       returned: 1,
@@ -538,21 +732,55 @@ describe('GET /api/v1/businesses/:businessId/companies/:companyId/workspace', ()
 
     const unknownBusiness = await getWorkspace(uniqueId('missing-biz'), companyB)
     expect(unknownBusiness.statusCode).toBe(404)
-    expect((unknownBusiness.json() as ErrorBody).error.code).toBe(
-      'BUSINESS_NOT_FOUND',
-    )
+    const unknownBusinessBody = unknownBusiness.json() as ErrorBody
+    expect(sortedKeys(unknownBusinessBody)).toEqual(['error'])
+    expect(sortedKeys(unknownBusinessBody.error)).toEqual([
+      'code',
+      'details',
+      'message',
+    ])
+    expect(unknownBusinessBody).toEqual({
+      error: {
+        code: 'BUSINESS_NOT_FOUND',
+        message: 'Business not found.',
+        details: {},
+      },
+    })
 
     const unknownCompany = await getWorkspace(businessA, uniqueId('missing-co'))
     expect(unknownCompany.statusCode).toBe(404)
-    expect((unknownCompany.json() as ErrorBody).error.code).toBe(
-      'COMPANY_NOT_FOUND',
-    )
+    const unknownCompanyBody = unknownCompany.json() as ErrorBody
+    expect(sortedKeys(unknownCompanyBody)).toEqual(['error'])
+    expect(sortedKeys(unknownCompanyBody.error)).toEqual([
+      'code',
+      'details',
+      'message',
+    ])
+    expect(unknownCompanyBody).toEqual({
+      error: {
+        code: 'COMPANY_NOT_FOUND',
+        message: 'Company not found.',
+        details: {},
+      },
+    })
 
     const crossBusiness = await getWorkspace(businessA, companyB)
     expect(crossBusiness.statusCode).toBe(404)
-    expect((crossBusiness.json() as ErrorBody).error.code).toBe(
-      'COMPANY_NOT_FOUND',
-    )
+    expect(crossBusiness.json()).toEqual({
+      error: {
+        code: 'COMPANY_NOT_FOUND',
+        message: 'Company not found.',
+        details: {},
+      },
+    })
+
+    // A company of another business must be indistinguishable from a company
+    // that does not exist: same status code and byte-identical payload.
+    expect(crossBusiness.statusCode).toBe(unknownCompany.statusCode)
+    expect(crossBusiness.json()).toEqual(unknownCompany.json())
+    expect(crossBusiness.payload).toBe(unknownCompany.payload)
+    expect(crossBusiness.payload).not.toContain(businessB)
+    expect(crossBusiness.payload).not.toContain(companyB)
   })
 
   it('omits malformed and cross-scope contacts, points and knowledge from totals and payload', async () => {
@@ -735,6 +963,21 @@ describe('GET /api/v1/businesses/:businessId/companies/:companyId/workspace', ()
       truncated: false,
     })
 
+    // The approved contract preserves createdAt ASC, id ASC order *inside* each
+    // group. It does not produce a globally chronological sequence once the
+    // groups are concatenated, so each group is asserted independently.
+    expect(body.data.knowledge.confirmed.map((item) => item.content)).toEqual([
+      'Previous valid',
+      'Valid with nulls',
+      'Valid with null-company previous',
+    ])
+    expect(
+      body.data.knowledge.observations.map((item) => item.content),
+    ).toEqual(['Valid with matching refs'])
+    expect(body.data.knowledge.aiInferences).toEqual([])
+    expect(body.data.knowledge.userInfo).toEqual([])
+    expect(body.data.knowledge.needsVerification).toEqual([])
+
     const contents = [
       ...body.data.knowledge.confirmed,
       ...body.data.knowledge.observations,
@@ -742,12 +985,21 @@ describe('GET /api/v1/businesses/:businessId/companies/:companyId/workspace', ()
       ...body.data.knowledge.userInfo,
       ...body.data.knowledge.needsVerification,
     ].map((item) => item.content)
-    expect(contents).toEqual([
-      'Previous valid',
-      'Valid with nulls',
-      'Valid with matching refs',
-      'Valid with null-company previous',
-    ])
+    expect(contents).toHaveLength(4)
+    expect(new Set(contents).size).toBe(4)
+    for (const excluded of [
+      'Malformed contact ref',
+      'Malformed interaction ref',
+      'Malformed outcome ref',
+      'Malformed previous knowledge ref',
+      'Malformed previous sibling company',
+      'Previous foreign',
+      'Previous sibling company',
+      'Previous null company',
+      'Foreign knowledge',
+    ]) {
+      expect(contents).not.toContain(excluded)
+    }
     expect(body.data.limits.knowledge).toEqual({
       total: 4,
       returned: 4,
@@ -897,8 +1149,10 @@ describe('GET /api/v1/businesses/:businessId/companies/:companyId/workspace', ()
       expectedContactNames.slice(0, CONTACTS_LIMIT),
     )
 
+    // Every seeded contact holds more points than the per-contact limit, so
+    // each returned contact must be capped at exactly that limit.
     for (const contact of body.data.contacts) {
-      expect(contact.contactPoints.length).toBeLessThanOrEqual(
+      expect(contact.contactPoints).toHaveLength(
         PERSON_CONTACT_POINTS_PER_CONTACT_LIMIT,
       )
     }
@@ -907,9 +1161,7 @@ describe('GET /api/v1/businesses/:businessId/companies/:companyId/workspace', ()
       (sum, contact) => sum + contact.contactPoints.length,
       0,
     )
-    expect(personReturned).toBeLessThanOrEqual(
-      PERSON_CONTACT_POINTS_GLOBAL_LIMIT,
-    )
+    expect(personReturned).toBe(PERSON_CONTACT_POINTS_GLOBAL_LIMIT)
     expect(body.data.limits.personContactPoints.returned).toBe(personReturned)
     expect(body.data.limits.personContactPoints.total).toBe(
       (CONTACTS_LIMIT + 2) * (PERSON_CONTACT_POINTS_PER_CONTACT_LIMIT + 2),
@@ -940,7 +1192,7 @@ describe('GET /api/v1/businesses/:businessId/companies/:companyId/workspace', ()
       siblingCompanyId,
       'Wrong Company Person',
       null,
-      'cw-filter-wrong-contact',
+      scopedId('filter-wrong-contact'),
     )
 
     const malformedBaseMs = Date.parse('2026-04-01T00:00:00.000Z')
@@ -949,7 +1201,7 @@ describe('GET /api/v1/businesses/:businessId/companies/:companyId/workspace', ()
     const eligibleIds: string[] = []
 
     for (let index = 0; index < KNOWLEDGE_LIMIT; index += 1) {
-      const id = `cw-mal-${String(index).padStart(3, '0')}`
+      const id = scopedId(`mal-${String(index).padStart(3, '0')}`)
       malformedIds.push(id)
       await seedKnowledge({
         id,
@@ -964,7 +1216,7 @@ describe('GET /api/v1/businesses/:businessId/companies/:companyId/workspace', ()
     }
 
     for (let index = 0; index < KNOWLEDGE_LIMIT; index += 1) {
-      const id = `cw-elg-${String(index).padStart(3, '0')}`
+      const id = scopedId(`elg-${String(index).padStart(3, '0')}`)
       eligibleIds.push(id)
       await seedKnowledge({
         id,
@@ -1004,7 +1256,7 @@ describe('GET /api/v1/businesses/:businessId/companies/:companyId/workspace', ()
     })
     expect(exactBody.data.limits.knowledge.returned).toBe(KNOWLEDGE_LIMIT)
 
-    const overflowId = 'cw-elg-100'
+    const overflowId = scopedId('elg-100')
     await seedKnowledge({
       id: overflowId,
       businessId,
@@ -1055,10 +1307,10 @@ describe('GET /api/v1/businesses/:businessId/companies/:companyId/workspace', ()
       companyId,
       `Contact ${'C'.repeat(200)}-ENDCONTACT`,
       'Director',
-      'cw-long-contact',
+      scopedId('long-contact'),
     )
     await seedContactPoint({
-      id: 'cw-long-company-point',
+      id: scopedId('long-company-point'),
       businessId,
       companyId,
       contactId: null,
@@ -1069,7 +1321,7 @@ describe('GET /api/v1/businesses/:businessId/companies/:companyId/workspace', ()
       sourceUrl: longSourceUrl,
     })
     await seedContactPoint({
-      id: 'cw-long-person-point',
+      id: scopedId('long-person-point'),
       businessId,
       companyId,
       contactId,
@@ -1079,7 +1331,7 @@ describe('GET /api/v1/businesses/:businessId/companies/:companyId/workspace', ()
       sourceUrl: null,
     })
     await seedKnowledge({
-      id: 'cw-long-knowledge',
+      id: scopedId('long-knowledge'),
       businessId,
       companyId,
       content: longContent,
@@ -1133,7 +1385,7 @@ describe('GET /api/v1/businesses/:businessId/companies/:companyId/workspace', ()
 
     for (let index = 0; index < COMPANY_CONTACT_POINTS_LIMIT - 1; index += 1) {
       await seedContactPoint({
-        id: `cw-cp-primary-${String(index).padStart(2, '0')}`,
+        id: scopedId(`cp-primary-${String(index).padStart(2, '0')}`),
         businessId,
         companyId,
         contactId: null,
@@ -1144,7 +1396,7 @@ describe('GET /api/v1/businesses/:businessId/companies/:companyId/workspace', ()
     }
 
     await seedContactPoint({
-      id: 'cw-cp-tie-b',
+      id: scopedId('cp-tie-b'),
       businessId,
       companyId,
       contactId: null,
@@ -1153,7 +1405,7 @@ describe('GET /api/v1/businesses/:businessId/companies/:companyId/workspace', ()
       isPrimary: false,
     })
     await seedContactPoint({
-      id: 'cw-cp-tie-a',
+      id: scopedId('cp-tie-a'),
       businessId,
       companyId,
       contactId: null,
@@ -1162,7 +1414,7 @@ describe('GET /api/v1/businesses/:businessId/companies/:companyId/workspace', ()
       isPrimary: false,
     })
     await seedContactPoint({
-      id: 'cw-cp-tie-c',
+      id: scopedId('cp-tie-c'),
       businessId,
       companyId,
       contactId: null,
@@ -1171,69 +1423,44 @@ describe('GET /api/v1/businesses/:businessId/companies/:companyId/workspace', ()
       isPrimary: false,
     })
 
-    await seedContact(businessId, companyId, 'Same Name', null, 'cw-ct-b')
-    await seedContact(businessId, companyId, 'Same Name', null, 'cw-ct-a')
-    await seedContact(businessId, companyId, 'Other Name', null, 'cw-ct-c')
+    await seedContact(
+      businessId,
+      companyId,
+      'Same Name',
+      null,
+      scopedId('ct-b'),
+    )
+    await seedContact(
+      businessId,
+      companyId,
+      'Same Name',
+      null,
+      scopedId('ct-a'),
+    )
+    await seedContact(
+      businessId,
+      companyId,
+      'Other Name',
+      null,
+      scopedId('ct-c'),
+    )
 
-    const personContactId = 'cw-ct-a'
-    await seedContactPoint({
-      id: 'cw-pp-tie-b',
-      businessId,
-      companyId,
-      contactId: personContactId,
-      type: ContactPointType.TELEGRAM,
-      value: '@tie-b',
-      isPrimary: false,
-    })
-    await seedContactPoint({
-      id: 'cw-pp-tie-a',
-      businessId,
-      companyId,
-      contactId: personContactId,
-      type: ContactPointType.TELEGRAM,
-      value: '@tie-a',
-      isPrimary: false,
-    })
-    await seedContactPoint({
-      id: 'cw-pp-tie-c',
-      businessId,
-      companyId,
-      contactId: personContactId,
-      type: ContactPointType.TELEGRAM,
-      value: '@tie-c',
-      isPrimary: false,
-    })
-    await seedContactPoint({
-      id: 'cw-pp-tie-d',
-      businessId,
-      companyId,
-      contactId: personContactId,
-      type: ContactPointType.TELEGRAM,
-      value: '@tie-d',
-      isPrimary: false,
-    })
-    await seedContactPoint({
-      id: 'cw-pp-tie-e',
-      businessId,
-      companyId,
-      contactId: personContactId,
-      type: ContactPointType.TELEGRAM,
-      value: '@tie-e',
-      isPrimary: false,
-    })
-    await seedContactPoint({
-      id: 'cw-pp-tie-f',
-      businessId,
-      companyId,
-      contactId: personContactId,
-      type: ContactPointType.TELEGRAM,
-      value: '@tie-f',
-      isPrimary: false,
-    })
+    const personContactId = scopedId('ct-a')
+    for (const suffix of ['b', 'a', 'c', 'd', 'e', 'f']) {
+      await seedContactPoint({
+        id: scopedId(`pp-tie-${suffix}`),
+        businessId,
+        companyId,
+        contactId: personContactId,
+        type: ContactPointType.TELEGRAM,
+        value: `@tie-${suffix}`,
+        isPrimary: false,
+      })
+    }
 
     const sharedCreatedAt = new Date('2026-06-01T12:00:00.000Z')
     await seedKnowledge({
-      id: 'cw-kn-tie-b',
+      id: scopedId('kn-tie-b'),
       businessId,
       companyId,
       content: 'tie-b',
@@ -1242,7 +1469,7 @@ describe('GET /api/v1/businesses/:businessId/companies/:companyId/workspace', ()
       createdAt: sharedCreatedAt,
     })
     await seedKnowledge({
-      id: 'cw-kn-tie-a',
+      id: scopedId('kn-tie-a'),
       businessId,
       companyId,
       content: 'tie-a',
@@ -1251,7 +1478,7 @@ describe('GET /api/v1/businesses/:businessId/companies/:companyId/workspace', ()
       createdAt: sharedCreatedAt,
     })
     await seedKnowledge({
-      id: 'cw-kn-obs-b',
+      id: scopedId('kn-obs-b'),
       businessId,
       companyId,
       content: 'obs-b',
@@ -1260,7 +1487,7 @@ describe('GET /api/v1/businesses/:businessId/companies/:companyId/workspace', ()
       createdAt: sharedCreatedAt,
     })
     await seedKnowledge({
-      id: 'cw-kn-obs-a',
+      id: scopedId('kn-obs-a'),
       businessId,
       companyId,
       content: 'obs-a',
@@ -1274,23 +1501,23 @@ describe('GET /api/v1/businesses/:businessId/companies/:companyId/workspace', ()
     const body = response.json() as WorkspaceSuccessBody
 
     expect(body.data.companyContactPoints.map((point) => point.id)).toEqual([
-      'cw-cp-primary-00',
-      'cw-cp-primary-01',
-      'cw-cp-primary-02',
-      'cw-cp-primary-03',
-      'cw-cp-primary-04',
-      'cw-cp-primary-05',
-      'cw-cp-primary-06',
-      'cw-cp-primary-07',
-      'cw-cp-primary-08',
-      'cw-cp-tie-a',
+      scopedId('cp-primary-00'),
+      scopedId('cp-primary-01'),
+      scopedId('cp-primary-02'),
+      scopedId('cp-primary-03'),
+      scopedId('cp-primary-04'),
+      scopedId('cp-primary-05'),
+      scopedId('cp-primary-06'),
+      scopedId('cp-primary-07'),
+      scopedId('cp-primary-08'),
+      scopedId('cp-tie-a'),
     ])
     expect(
       body.data.companyContactPoints.map((point) => point.id),
-    ).not.toContain('cw-cp-tie-b')
+    ).not.toContain(scopedId('cp-tie-b'))
     expect(
       body.data.companyContactPoints.map((point) => point.id),
-    ).not.toContain('cw-cp-tie-c')
+    ).not.toContain(scopedId('cp-tie-c'))
     expect(body.data.limits.companyContactPoints).toEqual({
       total: COMPANY_CONTACT_POINTS_LIMIT - 1 + 3,
       returned: COMPANY_CONTACT_POINTS_LIMIT,
@@ -1298,9 +1525,9 @@ describe('GET /api/v1/businesses/:businessId/companies/:companyId/workspace', ()
     })
 
     expect(body.data.contacts.map((contact) => contact.id)).toEqual([
-      'cw-ct-c',
-      'cw-ct-a',
-      'cw-ct-b',
+      scopedId('ct-c'),
+      scopedId('ct-a'),
+      scopedId('ct-b'),
     ])
     expect(body.data.contacts.map((contact) => contact.name)).toEqual([
       'Other Name',
@@ -1309,27 +1536,214 @@ describe('GET /api/v1/businesses/:businessId/companies/:companyId/workspace', ()
     ])
 
     const personContact = body.data.contacts.find(
-      (contact) => contact.id === 'cw-ct-a',
+      (contact) => contact.id === scopedId('ct-a'),
     )
     expect(personContact?.contactPoints.map((point) => point.id)).toEqual([
-      'cw-pp-tie-a',
-      'cw-pp-tie-b',
-      'cw-pp-tie-c',
-      'cw-pp-tie-d',
-      'cw-pp-tie-e',
+      scopedId('pp-tie-a'),
+      scopedId('pp-tie-b'),
+      scopedId('pp-tie-c'),
+      scopedId('pp-tie-d'),
+      scopedId('pp-tie-e'),
     ])
     expect(
       personContact?.contactPoints.map((point) => point.id),
-    ).not.toContain('cw-pp-tie-f')
+    ).not.toContain(scopedId('pp-tie-f'))
 
     expect(body.data.knowledge.confirmed.map((item) => item.id)).toEqual([
-      'cw-kn-tie-a',
-      'cw-kn-tie-b',
+      scopedId('kn-tie-a'),
+      scopedId('kn-tie-b'),
     ])
     expect(body.data.knowledge.observations.map((item) => item.id)).toEqual([
-      'cw-kn-obs-a',
-      'cw-kn-obs-b',
+      scopedId('kn-obs-a'),
+      scopedId('kn-obs-b'),
     ])
+  })
+
+  it('orders contact points by enum declaration order ahead of id', async () => {
+    // PostgreSQL compares enum values by declaration order, so `type ASC` means
+    // EMAIL < PHONE < TELEGRAM < VK < WHATSAPP < OTHER, not text order (which
+    // would place OTHER second). Every point here shares isPrimary = false and
+    // carries an id suffix that is the exact reverse of the expected type
+    // order, so a sort that ignored `type` would return the opposite sequence.
+    const businessId = await seedBusiness('type-order')
+    const companyId = await seedCompany(businessId, { name: 'Type Order Co' })
+    const contactId = await seedContact(
+      businessId,
+      companyId,
+      'Type Order Person',
+      null,
+      scopedId('type-contact'),
+    )
+
+    const companyTypesByDescendingIdPriority = [
+      ...CONTACT_POINT_TYPE_DECLARATION_ORDER,
+    ].reverse()
+    const companyIdSuffixes = ['a', 'b', 'c', 'd', 'e', 'f']
+    for (const [
+      index,
+      pointType,
+    ] of companyTypesByDescendingIdPriority.entries()) {
+      await seedContactPoint({
+        id: scopedId(`type-cp-${companyIdSuffixes[index]}`),
+        businessId,
+        companyId,
+        contactId: null,
+        type: pointType,
+        value: `company-${pointType}@example.test`,
+        isPrimary: false,
+      })
+    }
+
+    // Person-linked points use five types so that none are dropped by the
+    // per-contact limit of five, which would otherwise hide the tail of the
+    // enum order.
+    const personTypes = [
+      ContactPointType.EMAIL,
+      ContactPointType.PHONE,
+      ContactPointType.TELEGRAM,
+      ContactPointType.WHATSAPP,
+      ContactPointType.OTHER,
+    ]
+    const personTypesByDescendingIdPriority = [...personTypes].reverse()
+    const personIdSuffixes = ['a', 'b', 'c', 'd', 'e']
+    for (const [
+      index,
+      pointType,
+    ] of personTypesByDescendingIdPriority.entries()) {
+      await seedContactPoint({
+        id: scopedId(`type-pp-${personIdSuffixes[index]}`),
+        businessId,
+        companyId,
+        contactId,
+        type: pointType,
+        value: `person-${pointType}@example.test`,
+        isPrimary: false,
+      })
+    }
+
+    const response = await getWorkspace(businessId, companyId)
+    expect(response.statusCode).toBe(200)
+    const body = response.json() as WorkspaceSuccessBody
+
+    const expectedCompanyTypes = [...CONTACT_POINT_TYPE_DECLARATION_ORDER]
+    const expectedCompanyIds = [...companyIdSuffixes]
+      .reverse()
+      .map((suffix) => scopedId(`type-cp-${suffix}`))
+    const returnedCompanyIds = body.data.companyContactPoints.map(
+      (point) => point.id,
+    )
+
+    expect(body.data.companyContactPoints.map((point) => point.type)).toEqual(
+      expectedCompanyTypes,
+    )
+    expect(returnedCompanyIds).toEqual(expectedCompanyIds)
+    // Ordering by id alone would produce a different, reversed sequence.
+    expect(returnedCompanyIds).not.toEqual([...returnedCompanyIds].sort())
+    expect([...returnedCompanyIds].reverse()).toEqual(
+      [...returnedCompanyIds].sort(),
+    )
+    expect(body.data.limits.companyContactPoints).toEqual({
+      total: expectedCompanyTypes.length,
+      returned: expectedCompanyTypes.length,
+      truncated: false,
+    })
+
+    const personContact = body.data.contacts.find(
+      (candidate) => candidate.id === contactId,
+    )
+    const returnedPersonIds =
+      personContact?.contactPoints.map((point) => point.id) ?? []
+    const expectedPersonIds = [...personIdSuffixes]
+      .reverse()
+      .map((suffix) => scopedId(`type-pp-${suffix}`))
+
+    expect(personContact?.contactPoints.map((point) => point.type)).toEqual(
+      personTypes,
+    )
+    expect(returnedPersonIds).toEqual(expectedPersonIds)
+    expect(returnedPersonIds).not.toEqual([...returnedPersonIds].sort())
+    expect([...returnedPersonIds].reverse()).toEqual(
+      [...returnedPersonIds].sort(),
+    )
+    expect(body.data.limits.personContactPoints).toEqual({
+      total: personTypes.length,
+      returned: personTypes.length,
+      truncated: false,
+    })
+  })
+
+  it('reports no truncation when collections sit exactly on their limits', async () => {
+    const businessId = await seedBusiness('exact-limits')
+    const companyId = await seedCompany(businessId, { name: 'Exact Limit Co' })
+
+    for (let index = 0; index < COMPANY_CONTACT_POINTS_LIMIT; index += 1) {
+      await seedContactPoint({
+        businessId,
+        companyId,
+        contactId: null,
+        type: ContactPointType.EMAIL,
+        value: `exact-company-${String(index).padStart(2, '0')}@example.test`,
+        isPrimary: index === 0,
+      })
+    }
+
+    for (let index = 0; index < CONTACTS_LIMIT; index += 1) {
+      const contactId = await seedContact(
+        businessId,
+        companyId,
+        `Exact Contact ${String(index).padStart(2, '0')}`,
+      )
+      for (
+        let pointIndex = 0;
+        pointIndex < PERSON_CONTACT_POINTS_PER_CONTACT_LIMIT;
+        pointIndex += 1
+      ) {
+        await seedContactPoint({
+          businessId,
+          companyId,
+          contactId,
+          type: ContactPointType.PHONE,
+          value: `+7222${index}${pointIndex}${randomUUID().slice(0, 4)}`,
+          isPrimary: pointIndex === 0,
+        })
+      }
+    }
+
+    const response = await getWorkspace(businessId, companyId)
+    expect(response.statusCode).toBe(200)
+    const body = response.json() as WorkspaceSuccessBody
+
+    expect(body.data.companyContactPoints).toHaveLength(
+      COMPANY_CONTACT_POINTS_LIMIT,
+    )
+    expect(body.data.limits.companyContactPoints).toEqual({
+      total: COMPANY_CONTACT_POINTS_LIMIT,
+      returned: COMPANY_CONTACT_POINTS_LIMIT,
+      truncated: false,
+    })
+
+    expect(body.data.contacts).toHaveLength(CONTACTS_LIMIT)
+    expect(body.data.limits.contacts).toEqual({
+      total: CONTACTS_LIMIT,
+      returned: CONTACTS_LIMIT,
+      truncated: false,
+    })
+
+    for (const contact of body.data.contacts) {
+      expect(contact.contactPoints).toHaveLength(
+        PERSON_CONTACT_POINTS_PER_CONTACT_LIMIT,
+      )
+    }
+    const personReturned = body.data.contacts.reduce(
+      (sum, contact) => sum + contact.contactPoints.length,
+      0,
+    )
+    expect(personReturned).toBe(PERSON_CONTACT_POINTS_GLOBAL_LIMIT)
+    expect(body.data.limits.personContactPoints).toEqual({
+      total: PERSON_CONTACT_POINTS_GLOBAL_LIMIT,
+      returned: PERSON_CONTACT_POINTS_GLOBAL_LIMIT,
+      truncated: false,
+    })
   })
 
   it('does not change company or related timestamps on repeated GET', async () => {
