@@ -24,7 +24,7 @@ If this file conflicts with owner decisions or repository facts, stop and ask th
 ## Approved stage sequence
 
 Source: project owner confirmation from the 2026-11-25 working session,
-reconciled on 2026-11-29.
+reconciled on 2026-11-29, re-verified against repository state on 2026-12-02.
 
 | # | Stage | Status |
 |---|-------|--------|
@@ -44,18 +44,44 @@ Status vocabulary used in this file:
 
 ## Current stage
 
-**Stage 5 — Company Workspace**
+**Stage 5 — Company Workspace** — `Current`, in progress.
 
-### Mandatory first step
+Stage 5 is **not** completed and must not be marked `Done`.
 
-STRICT READ-ONLY Explore of:
+### Mandatory first step — completed
 
-- company domain models;
-- existing company-related API;
-- current company / lead interface surfaces.
+The STRICT READ-ONLY Explore of company domain models, existing company-related
+API, and current company / lead interface surfaces was performed and reviewed
+during the 2026-12-02 session. It is retained here as the approved entry
+condition for Stage 5, not as an outstanding task.
 
-Do not implement Company Workspace features until the Explore result is reviewed
-and the first write scope is approved by the project owner.
+### Approved Stage 5 slices
+
+| Slice | Scope | Status |
+|-------|-------|--------|
+| 5.1 | Company Workspace backend read model, read-only | Implemented; independent static review `PASS WITH NOTES`; runtime QA pending; **not accepted** |
+| 5.2 | Company Workspace frontend route `/companies/:companyId` | Not started; not authorized |
+| 5.3 | Wiring the existing assessment and start-work write capabilities | Deferred; requires separate owner approval |
+
+Slice 5.1 is implemented but **not accepted**. Owner backend acceptance requires
+local runtime QA evidence first; no runtime verification has been performed.
+
+Do not implement slice 5.2 or 5.3 until the owner approves that scope explicitly.
+Conceptual UI/UX design for slice 5.2 may proceed and does not depend on runtime
+QA.
+
+### Owner-approved Stage 5 product boundaries
+
+- Dedicated backend-driven Company Workspace, separate from the LocalStorage leads path
+- Company identity plus the three independent status dimensions: assessment,
+  interaction stage, work state
+- Company contact points; contact persons with person-linked contact points; knowledge
+- `USER_INFO` knowledge included in Workspace v1
+- Five knowledge groups; original type and verification status preserved
+- No new write operations in v1
+- Existing `/leads` screen and LocalStorage CRM unchanged
+- Companies list and Search navigation into the Workspace: deferred
+- Recommendations, decisions, tasks, interactions, outcomes and history: deferred
 
 ## Deferred directions
 
