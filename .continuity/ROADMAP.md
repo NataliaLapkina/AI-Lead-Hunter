@@ -24,7 +24,8 @@ If this file conflicts with owner decisions or repository facts, stop and ask th
 ## Approved stage sequence
 
 Source: project owner confirmation from the 2026-11-25 working session,
-reconciled on 2026-11-29, re-verified against repository state on 2026-12-02.
+reconciled on 2026-11-29, re-verified against repository state on 2026-12-02
+and again on 2026-12-24.
 
 | # | Stage | Status |
 |---|-------|--------|
@@ -59,16 +60,24 @@ condition for Stage 5, not as an outstanding task.
 
 | Slice | Scope | Status |
 |-------|-------|--------|
-| 5.1 | Company Workspace backend read model, read-only | Implemented; independent static review `PASS WITH NOTES`; runtime QA pending; **not accepted** |
+| 5.1 | Company Workspace backend read model, read-only | Implemented; independent static review `PASS WITH NOTES`; runtime QA `PASS`; **accepted by the owner on 2026-12-24** |
 | 5.2 | Company Workspace frontend route `/companies/:companyId` | Not started; not authorized |
 | 5.3 | Wiring the existing assessment and start-work write capabilities | Deferred; requires separate owner approval |
 
-Slice 5.1 is implemented but **not accepted**. Owner backend acceptance requires
-local runtime QA evidence first; no runtime verification has been performed.
+Slice 5.1 is **accepted** by the owner as of 2026-12-24, on the basis of the
+independent static review and the completed runtime QA.
+
+That acceptance applies to the current development stage only. It is **not** a
+production authorization: the production prerequisites recorded in
+`.continuity/HANDOFF.md` remain open.
+
+Stage 5 as a whole remains `Current` and must not be marked `Done`.
 
 Do not implement slice 5.2 or 5.3 until the owner approves that scope explicitly.
-Conceptual UI/UX design for slice 5.2 may proceed and does not depend on runtime
-QA.
+The next step is preparing the slice 5.2 implementation, and it may start only
+after the accepted backend has been integrated into the main branch and the owner
+has given a separate authorization. Conceptual UI/UX design for slice 5.2 may
+proceed.
 
 ### Owner-approved Stage 5 product boundaries
 
@@ -82,6 +91,22 @@ QA.
 - Existing `/leads` screen and LocalStorage CRM unchanged
 - Companies list and Search navigation into the Workspace: deferred
 - Recommendations, decisions, tasks, interactions, outcomes and history: deferred
+
+### Owner-approved Company Workspace visual concept
+
+Approved by the owner on 2026-12-24 as the visual direction for the Workspace
+screen:
+
+- The next action is the main semantic accent of the screen
+- Knowledge is the central area
+- A short company description is present
+- Contacts are present
+- Internal working tabs organize the screen
+- No duplication of account and settings surfaces
+
+This visual concept describes the full version of the screen. It does **not**
+extend the previously agreed read-only scope of slice 5.2: the v1 screen stays
+read-only, with no new write controls.
 
 ## Deferred directions
 
